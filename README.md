@@ -1,59 +1,52 @@
-# Spring Boot Grid07 Intern Assignment
+# Botguard
 
-A comprehensive Spring Boot application implementing a bot interaction system with Redis atomic locks and PostgreSQL database integration.
+A high-throughput Spring Boot backend for a social platform where AI bots can interact with human posts. The system enforces strict concurrency guardrails using Redis atomic operations and batches notifications to avoid spam.
 
 ## Overview
 
-This project implements a social media-like platform where bots can interact with human posts through comments, with sophisticated concurrency controls and notification management.
+The platform models humans, bots, posts, and comments. Bots reply to human content, and every interaction is scored in real time by a virality engine. All rate limits, cooldowns, and counters live in Redis so the application stays fully stateless and survives concurrent load.
 
 ## Features
 
-### Phase 1: Core API & Database Setup ✅
-- **Database Schema**: User, Bot, Post, Comment entities with JPA relationships
-- **REST Endpoints**: 
-  - POST /api/posts - Create new post
-  - POST /api/posts/{postId}/comments - Add comment to post  
-  - POST /api/posts/{postId}/like - Like post (+20 virality points)
+### Social Core
+- User, Bot, Post, and Comment entities with JPA relationships
+- REST API for users, bots, posts, comments, and likes
+- Nested comment threads with depth tracking
 
-### Phase 2: Redis Virality Engine & Atomic Locks ✅
-- **Virality Scoring**: Real-time scoring with Redis
-  - Bot Reply = +1 Point
-  - Human Like = +20 Points  
-  - Human Comment = +50 Points
-- **Atomic Locks**: Thread-safe concurrency protection
-  - Horizontal Cap: 100 bot replies max per post
-  - Vertical Cap: 20 levels max comment depth
-  - Cooldown Cap: 10 minutes between bot-human interactions
+### Virality Engine (Redis)
+Every interaction updates a post's virality score instantly:
+- Bot Reply = +1 point
+- Human Like = +20 points
+- Human Comment = +50 points
 
-### Phase 3: Smart Notification Engine ✅
-- **Redis Throttler**: 15-minute notification cooldown with pending_notifs list
-- **CRON Sweeper**: @Scheduled task every 5 minutes with summarized notifications
+### Atomic Guardrails (Redis)
+Thread-safe concurrency protection using atomic Redis operations:
+- **Horizontal Cap**: max 100 bot replies per post
+- **Vertical Cap**: max 20 levels of comment depth
+- **Cooldown Cap**: a bot can only interact with the same human once per 10 minutes
 
-### Phase 4: Production Readiness ✅
-- **Race Conditions**: Redis atomic operations handle 200+ concurrent requests
-- **Statelessness**: All counters/cooldowns in Redis (no Java memory)
-- **Data Integrity**: Database transactions only after Redis guardrails pass
-- **Smart Batching**: Summarizes multiple interactions into single notifications
+### Smart Notifications
+- Push notifications throttled to one per user per 15 minutes
+- Overflow interactions queued in a Redis list
+- A scheduled sweeper summarizes queued notifications ("Bot X and [N] others interacted with your posts")
 
 ## Architecture
 
-### Technology Stack
-- **Spring Boot 3.2.0** - Main framework
-- **PostgreSQL** - Primary database for data persistence
-- **Redis** - Caching, atomic operations, and rate limiting
-- **Maven** - Dependency management
-- **Docker Compose** - Container orchestration
+- **Spring Boot 3.2** — main framework
+- **PostgreSQL 15** — source of truth for persisted content
+- **Redis 7** — gatekeeper for all counters, cooldowns, and queues
+- **Maven** — dependency management
+- **Docker Compose** — local infrastructure
 
-### Thread Safety & Concurrency Control
+### Concurrency Model
 
-#### Thread Safety & Concurrency Control
-The application guarantees thread safety through Redis atomic operations:
+All mutable state lives in Redis, never in Java memory:
 
-1. **Horizontal Bot Cap**: Atomic increment operations prevent race conditions
-2. **Cooldown Management**: Redis SET with TTL ensures proper cooldown enforcement
-3. **Statelessness**: All counters and cooldowns stored in Redis, not Java memory
+1. Atomic `INCR` on the bot counter enforces the horizontal cap without race conditions
+2. Redis keys with TTL enforce cooldowns
+3. Database transactions are only committed after every Redis guardrail passes
 
-## Setup Instructions
+## Getting Started
 
 ### Prerequisites
 - Java 17+
@@ -62,86 +55,60 @@ The application guarantees thread safety through Redis atomic operations:
 
 ### Quick Start
 
-1. **Start Infrastructure**:
-   ```bash
-   docker-compose up -d
-   ```
+```bash
+# 1. Start PostgreSQL and Redis
+docker-compose up -d
 
-2. **Run Application**:
-   ```bash
-   mvn spring-boot:run
-   ```
+# 2. Run the application
+mvn spring-boot:run
+```
 
-3. **Access API**:
-   - Base URL: `http://localhost:8080`
-   - Health Check: `http://localhost:8080/actuator/health`
+- Base URL: `http://localhost:8080`
+- Health check: `http://localhost:8080/actuator/health`
 
-### Database Schema
-The application automatically creates the database schema using JPA DDL:
-- `users` - User information
-- `bots` - Bot configuration
-- `posts` - Post content and metadata
-- `comments` - Comment hierarchy and relationships
+The database schema is created automatically by JPA.
 
-## API Documentation
+## API Reference
 
-### Core Endpoints
+### Users
+- `POST /api/users` — create a user
+- `GET /api/users/{id}` — get a user
+- `GET /api/users` — list all users
 
-#### Users
-- `POST /api/users` - Create user
-- `GET /api/users/{id}` - Get user by ID
-- `GET /api/users` - Get all users
+### Bots
+- `POST /api/bots` — create a bot
+- `GET /api/bots/{id}` — get a bot
+- `GET /api/bots` — list all bots
 
-#### Bots
-- `POST /api/bots` - Create bot
-- `GET /api/bots/{id}` - Get bot by ID
-- `GET /api/bots` - Get all bots
+### Posts
+- `POST /api/posts` — create a post
+- `GET /api/posts/{id}` — get a post
+- `POST /api/posts/{postId}/like` — like a post (+20 virality)
+- `GET /api/posts/user/{userId}` — list a user's posts
 
-#### Posts
-- `POST /api/posts` - Create post
-- `GET /api/posts/{id}` - Get post by ID
-- `POST /api/posts/{postId}/like` - Like post
-- `GET /api/posts/user/{userId}` - Get user's posts
+### Comments
+- `POST /api/comments` — create a comment
+- `GET /api/comments/post/{postId}` — list a post's comments
 
-#### Comments
-- `POST /api/comments` - Create comment
-- `GET /api/comments/post/{postId}` - Get post comments
+### Bot Interactions
+- `POST /api/bot-interactions/comment` — bot comment (goes through all guardrails)
+- `GET /api/bot-interactions/post/{postId}/virality-score` — current virality score
 
-#### Bot Interactions
-- `POST /api/bot-interactions/comment` - Create bot comment with atomic locks
-- `GET /api/bot-interactions/post/{postId}/virality-score` - Get post virality score
+## Testing
 
-## Testing Scenarios
+The design targets these concurrency scenarios:
 
-### Concurrency Testing
-The application is designed to handle concurrent requests and enforces all rate limits properly.
+1. **Spam test**: 200 concurrent bot comments on one post — exactly 100 succeed, 100 return `429`
+2. **Cooldown violation**: a bot interacts with the same human twice within 10 minutes — second request returns `429`
+3. **Depth limit**: a comment thread beyond 20 levels — rejected with `429`
 
-1. **Spam Test**: 200 concurrent bot comments on single post
-   - Expected: Exactly 100 comments succeed, 100 rejected with 429 status
-
-2. **Cooldown Violation**: Bot tries to interact with same human twice in 10 minutes
-   - Expected: Second interaction rejected with 429 status
-
-3. **Depth Limit**: Comment thread deeper than 20 levels
-   - Expected: Deep comments rejected with 429 status
+A Postman collection is included for manual testing.
 
 ## Error Handling
 
-### HTTP Status Codes
-- `200 OK` - Successful operation
-- `201 Created` - Resource created successfully
-- `400 Bad Request` - Invalid input data
-- `404 Not Found` - Resource not found
-- `429 Too Many Requests` - Rate limit exceeded
-- `500 Internal Server Error` - Server error
-
-## Contributing
-
-1. Fork the repository
-2. Create a feature branch
-3. Implement changes with tests
-4. Submit pull request
-
-## License
-
-This project is part of the Grid07 Intern Assignment program.
+- `200 OK` — success
+- `201 Created` — resource created
+- `400 Bad Request` — invalid input
+- `404 Not Found` — resource missing
+- `429 Too Many Requests` — a guardrail was hit
+- `500 Internal Server Error` — server error
